@@ -335,4 +335,125 @@ class BmsProtocolTest {
         assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(byteArrayOf(0xAA.toByte(), 0x21, 0x01, 0x01, 0x23, 0x00)))
         assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(ByteArray(0)))
     }
+
+    @Test
+    fun tdtLittleEndianAnalogFrameWithLeLengthDecodesAccurately() {
+        // Real patman15/aiobmsble tdt_bms.py Little-Endian 0x8C analog payload for a 4S 12V 100Ah HumsiENK pack:
+        // 4 cells LE: 3330 (02 0D), 3332 (04 0D), 3329 (01 0D), 3331 (03 0D) -> sum = 13.322V
+        // 2 temps LE: 25.0°C (2980 = A4 0B), 27.5°C (3005 = BD 0B)
+        // current LE: -12.4A (0xC07C -> 7C C0), packV LE: 13.32V (1332 = 34 05),
+        // remAh LE: 88.5Ah (885 = 75 03), fullAh LE: 100.0Ah (1000 = E8 03),
+        // cycles LE: 7 (07 00), designAh LE: 100.0Ah (1000 = E8 03),
+        // soc LE: 89% (59 00), soh LE: 100% (64 00)
+        val payload = byteArrayOf(
+            0x04,
+            0x02, 0x0D,
+            0x04, 0x0D,
+            0x01, 0x0D,
+            0x03, 0x0D,
+            0x02,
+            0xA4.toByte(), 0x0B,
+            0xBD.toByte(), 0x0B,
+            0x7C, 0xC0.toByte(),
+            0x34, 0x05,
+            0x75, 0x03,
+            0xE8.toByte(), 0x03,
+            0x07, 0x00,
+            0xE8.toByte(), 0x03,
+            0x59, 0x00,
+            0x64, 0x00
+        )
+
+        // Wrap with 8-byte header where bytes[6..7] payload length is ALSO Little-Endian
+        val body = ByteArray(8 + payload.size)
+        body[0] = TdtBmsProtocol.HEAD_PRIMARY
+        body[1] = 0x00
+        body[2] = 0x01
+        body[3] = 0x03
+        body[4] = 0x00
+        body[5] = TdtBmsProtocol.CMD_ANALOG
+        body[6] = (payload.size and 0xFF).toByte()
+        body[7] = ((payload.size shr 8) and 0xFF).toByte()
+        payload.copyInto(body, 8)
+        val crc = CrcUtils.crc16Modbus(body)
+        val rawFrame = body + byteArrayOf((crc and 0xFF).toByte(), ((crc shr 8) and 0xFF).toByte(), TdtBmsProtocol.TAIL)
+
+        val assembler = TdtBmsProtocol.FrameAssembler()
+        val frames = assembler.append(rawFrame.copyOfRange(0, 20)) + assembler.append(rawFrame.copyOfRange(20, rawFrame.size))
+        assertEquals(1, frames.size)
+        assertTrue(frames[0].crcValid)
+
+        val telemetry = TdtBmsProtocol.parseAnalogPayload(frames[0].payload)
+        assertEquals(4, telemetry.cellCount)
+        assertEquals(3.330, telemetry.cellVoltages[0], 0.001)
+        assertEquals(3.332, telemetry.cellVoltages[1], 0.001)
+        assertEquals(3.329, telemetry.cellVoltages[2], 0.001)
+        assertEquals(3.331, telemetry.cellVoltages[3], 0.001)
+        assertEquals(13.32, telemetry.packVoltage!!, 0.01)
+        assertEquals(-12.4, telemetry.current!!, 0.05)
+        assertEquals(88.5, telemetry.remainingCapacityAh!!, 0.1)
+        assertEquals(100.0, telemetry.fullCapacityAh!!, 0.1)
+        assertEquals(7, telemetry.cycles)
+        assertEquals(89.0, telemetry.socPercent!!, 0.1)
+        assertEquals(100.0, telemetry.sohPercent!!, 0.1)
+        assertEquals(25.0, telemetry.temperaturesC[0], 0.1)
+        assertEquals(27.5, telemetry.temperaturesC[1], 0.1)
+    }
+
+    @Test
+    fun tdtOneByteTemperatureAndLeadingPackIdVariantDecodesAccurately() {
+        // Variant with leading pack-ID byte (0x01) + 4 LE cells + 3 single-byte temps (raw - 50)
+        val payload = byteArrayOf(
+            0x01, // leading pack ID
+            0x04, // 4 cells
+            0xFA.toByte(), 0x0C, // 3322 mV
+            0xFB.toByte(), 0x0C, // 3323 mV
+            0xF9.toByte(), 0x0C, // 3321 mV
+            0xFC.toByte(), 0x0C, // 3324 mV
+            0x03, // 3 single-byte temp sensors
+            74, // 24°C (74 - 50)
+            75, // 25°C (75 - 50)
+            78, // 28°C (78 - 50)
+            0x00, 0x40, // 0.0A
+            0x31, 0x05, // 13.29V
+            0xBC.toByte(), 0x02, // 70.0Ah
+            0xE8.toByte(), 0x03, // 100.0Ah
+            0x05, 0x00, // 5 cycles
+            0xE8.toByte(), 0x03, // 100.0Ah
+            0x46, 0x00, // 70% SoC
+            0x64, 0x00  // 100% SoH
+        )
+
+        val telemetry = TdtBmsProtocol.parseAnalogPayload(payload)
+        assertEquals(4, telemetry.cellCount)
+        assertEquals(13.29, telemetry.packVoltage!!, 0.01)
+        assertEquals(0.0, telemetry.current!!, 0.01)
+        assertEquals(70.0, telemetry.socPercent!!, 0.1)
+        assertEquals(3, telemetry.temperaturesC.size)
+        assertEquals(24.0, telemetry.temperaturesC[0], 0.1)
+        assertEquals(28.0, telemetry.temperaturesC[2], 0.1)
+    }
+
+    @Test
+    fun humsienkBmcLittleEndianAt13Point00VoltsDoesNotFlipToBigEndian() {
+        // 13.00V = 1300 = 0x0514 -> LE bytes [0x14, 0x05] whose BE reading would be 0x1405 = 51.25V (also in 8..75V!)
+        val packPayloadLe = byteArrayOf(
+            0x14, 0x05, // 13.00V LE
+            0xCE.toByte(), 0xFF.toByte(), // -50 -> -5.0A LE
+            72, // 72% SoC
+            100, // 100% SoH
+            0xD0.toByte(), 0x02, // 720 -> 72.0Ah LE
+            0xE8.toByte(), 0x03, // 1000 -> 100.0Ah LE
+            0x04, 0x00, // 4 cycles LE
+            0xA4.toByte(), 0x0B // 2980 -> 25.0°C LE
+        )
+        val t = HumsienkBmcProtocol.parsePackInfoPayload(packPayloadLe)
+        assertEquals(13.00, t.packVoltage!!, 0.01)
+        assertEquals(-5.0, t.current!!, 0.05)
+        assertEquals(72.0, t.remainingCapacityAh!!, 0.1)
+        assertEquals(100.0, t.fullCapacityAh!!, 0.1)
+        assertEquals(4, t.cycles)
+        assertEquals(25.0, t.temperaturesC[0], 0.1)
+    }
 }
+

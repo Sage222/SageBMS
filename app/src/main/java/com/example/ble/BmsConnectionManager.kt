@@ -886,6 +886,19 @@ class BmsConnectionManager(
             if (anySuccess && !isClosed && gatt === cbGatt) {
                 val snapshot = currentTelemetry.copy(timestampMs = System.currentTimeMillis())
                 currentTelemetry = snapshot
+                val summary = buildString {
+                    append("Decoded: ")
+                    snapshot.packVoltage?.let { append("%.2fV ".format(it)) }
+                    snapshot.current?.let { append("%+.2fA ".format(it)) }
+                    snapshot.socPercent?.let { append("%.0f%% ".format(it)) }
+                    if (snapshot.cellVoltages.isNotEmpty()) {
+                        append("cells=${snapshot.cellVoltages.joinToString(",") { "%.3f".format(it) }} ")
+                    }
+                    if (snapshot.temperaturesC.isNotEmpty()) {
+                        append("temps=${snapshot.temperaturesC.joinToString(",") { "%.1fC".format(it) }}")
+                    }
+                }.trim()
+                appendLog(macAddress, PacketDirection.INFO, "", summary)
                 updateSession(macAddress) {
                     it.copy(
                         telemetry = snapshot,
@@ -906,6 +919,16 @@ class BmsConnectionManager(
             timeoutMs: Long
         ): Boolean {
             if (isClosed || gatt !== cbGatt) return false
+            // Always start each read-only request with a clean frame buffer so stale trailing bytes
+            // from an earlier response or timeout can never shift/corrupt the next binary frame.
+            when (protocol) {
+                BmsProtocolType.TDT -> tdtAssembler.reset()
+                BmsProtocolType.JBD -> jbdAssembler.reset()
+                BmsProtocolType.HUMSIENK_BMC -> bmcAssembler.reset()
+                BmsProtocolType.DALY -> dalyAssembler.reset()
+                BmsProtocolType.AUTO -> Unit
+            }
+
             val signal = CompletableDeferred<Boolean>()
             expectedProtocolForSignal = protocol
             expectedCmdByte = expectedCmd

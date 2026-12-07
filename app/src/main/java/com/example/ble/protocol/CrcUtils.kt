@@ -60,11 +60,23 @@ object CrcUtils {
         return (data[offset].toInt() and 0xFF) or ((data[offset + 1].toInt() and 0xFF) shl 8)
     }
 
+    fun readInt16LE(data: ByteArray, offset: Int): Int {
+        val raw = readUInt16LE(data, offset)
+        return if (raw >= 0x8000) raw - 0x10000 else raw
+    }
+
     fun readUInt32BE(data: ByteArray, offset: Int): Long {
         return ((data[offset].toLong() and 0xFFL) shl 24) or
             ((data[offset + 1].toLong() and 0xFFL) shl 16) or
             ((data[offset + 2].toLong() and 0xFFL) shl 8) or
             (data[offset + 3].toLong() and 0xFFL)
+    }
+
+    fun readUInt32LE(data: ByteArray, offset: Int): Long {
+        return (data[offset].toLong() and 0xFFL) or
+            ((data[offset + 1].toLong() and 0xFFL) shl 8) or
+            ((data[offset + 2].toLong() and 0xFFL) shl 16) or
+            ((data[offset + 3].toLong() and 0xFFL) shl 24)
     }
 
     fun ByteArray.toHexString(separator: String = " "): String =

@@ -5,6 +5,7 @@ import com.example.ble.protocol.CrcUtils.readUInt16BE
 import com.example.ble.protocol.CrcUtils.readUInt16LE
 import com.example.model.BmsProtocolType
 import com.example.model.BmsTelemetry
+import kotlin.math.abs
 
 /**
  * Strictly READ-ONLY HumsiENK BMC (0xAA) BLE protocol implementation for HS* batteries
@@ -152,88 +153,127 @@ object HumsienkBmcProtocol {
         )
     }
 
+    private data class PackInfoCandidate(
+        val score: Int,
+        val telemetry: BmsTelemetry
+    )
+
     /**
      * Parses 0x21 pack info frame: pack voltage, signed current, SoC, SoH, capacities, cycles, temperatures.
+     * Defaults to Little-Endian (matching the 0xAA frame checksum and 0x20 status flags) and scores
+     * LE vs BE across voltage, cell-sum cross-check, capacities, current, and temperatures.
      */
     fun parsePackInfoPayload(payload: ByteArray, base: BmsTelemetry = BmsTelemetry()): BmsTelemetry {
         if (payload.size < 12) return base
 
-        val vBe = readUInt16BE(payload, 0) / 100.0
-        val vLe = readUInt16LE(payload, 0) / 100.0
-        val useLittleEndian = vLe in 8.0..75.0 && vBe !in 8.0..75.0
+        val cellsSum = base.cellVoltages.takeIf { it.isNotEmpty() }?.sum()
+        var best: PackInfoCandidate? = null
 
-        val voltage = if (useLittleEndian) vLe else vBe
-        if (voltage !in 4.0..85.0) return base
+        for (littleEndian in booleanArrayOf(true, false)) {
+            val rawV = if (littleEndian) readUInt16LE(payload, 0) else readUInt16BE(payload, 0)
+            val v100 = rawV / 100.0
+            val v1000 = rawV / 1000.0
+            val voltage = when {
+                cellsSum != null && abs(v1000 - cellsSum) / cellsSum <= 0.10 && abs(v100 - cellsSum) / cellsSum > 0.25 -> v1000
+                v100 in 4.0..85.0 -> v100
+                v1000 in 4.0..85.0 -> v1000
+                else -> continue
+            }
 
-        val rawCurrent = if (useLittleEndian) {
-            val u = readUInt16LE(payload, 2)
-            if (u >= 0x8000) u - 0x10000 else u
-        } else {
-            readInt16BE(payload, 2)
-        }
-        val current = rawCurrent / 10.0
-        val soc = (payload[4].toInt() and 0xFF).toDouble().coerceIn(0.0, 100.0)
-        val sohRaw = payload[5].toInt() and 0xFF
-        val soh = if (sohRaw in 1..100) sohRaw.toDouble() else base.sohPercent
+            val rawCurrent = if (littleEndian) CrcUtils.readInt16LE(payload, 2) else readInt16BE(payload, 2)
+            val current = if (abs(rawCurrent) > 3000) rawCurrent / 100.0 else rawCurrent / 10.0
 
-        val remRaw = if (useLittleEndian) readUInt16LE(payload, 6) else readUInt16BE(payload, 6)
-        val fullRaw = if (useLittleEndian) readUInt16LE(payload, 8) else readUInt16BE(payload, 8)
-        val cycles = if (useLittleEndian) readUInt16LE(payload, 10) else readUInt16BE(payload, 10)
+            val soc = (payload[4].toInt() and 0xFF).toDouble().coerceIn(0.0, 100.0)
+            val sohRaw = payload[5].toInt() and 0xFF
+            val soh = if (sohRaw in 1..100) sohRaw.toDouble() else base.sohPercent
 
-        val remAh = remRaw / 10.0
-        val fullAh = if (fullRaw > 0) fullRaw / 10.0 else base.fullCapacityAh
+            val remRaw = if (littleEndian) readUInt16LE(payload, 6) else readUInt16BE(payload, 6)
+            val fullRaw = if (littleEndian) readUInt16LE(payload, 8) else readUInt16BE(payload, 8)
+            val cycles = if (littleEndian) readUInt16LE(payload, 10) else readUInt16BE(payload, 10)
 
-        val temps = mutableListOf<Double>()
-        val tempLabels = mutableListOf<String>()
-        var pos = 12
-        var idx = 0
-        while (pos + 2 <= payload.size && idx < 8) {
-            val rawT = if (useLittleEndian) readUInt16LE(payload, pos) else readUInt16BE(payload, pos)
-            val c = decodeBmcTemp(rawT)
-            if (c != null) {
-                temps.add(c)
-                tempLabels.add(
-                    when (idx) {
-                        0 -> "MOSFET"
-                        1 -> "Ambient"
-                        else -> "Cell Temp ${idx - 1}"
-                    }
+            val capDiv = if (fullRaw in 6001..65534) 100.0 else 10.0
+            val remAh = remRaw / capDiv
+            val fullAh = if (fullRaw in 1..65534) fullRaw / capDiv else base.fullCapacityAh
+
+            val temps = mutableListOf<Double>()
+            val tempLabels = mutableListOf<String>()
+            var pos = 12
+            var idx = 0
+            while (pos + 2 <= payload.size && idx < 8) {
+                val rawT = if (littleEndian) readUInt16LE(payload, pos) else readUInt16BE(payload, pos)
+                val c = decodeBmcTemp(rawT)
+                if (c != null) {
+                    temps.add(c)
+                    tempLabels.add(
+                        when (idx) {
+                            0 -> "MOSFET"
+                            1 -> "Ambient"
+                            else -> "Cell Temp ${idx - 1}"
+                        }
+                    )
+                }
+                pos += 2
+                idx++
+            }
+
+            var score = if (littleEndian) 12 else 0
+            if (voltage in 8.0..65.0) score += 20
+            if (cellsSum != null && cellsSum > 0.1) {
+                val rel = abs(voltage - cellsSum) / cellsSum
+                score += when {
+                    rel <= 0.06 -> 60
+                    rel <= 0.15 -> 35
+                    else -> -40
+                }
+            }
+            if (fullAh != null && fullAh in 1.0..2000.0 && remAh <= fullAh * 1.15) score += 20
+            if (cycles <= 10_000) score += 10
+            if (abs(current) <= 400.0) score += 10
+            if (temps.isNotEmpty()) score += 15
+
+            if (best == null || score > best.score) {
+                best = PackInfoCandidate(
+                    score = score,
+                    telemetry = base.copy(
+                        timestampMs = System.currentTimeMillis(),
+                        protocolUsed = BmsProtocolType.HUMSIENK_BMC,
+                        packVoltage = voltage,
+                        current = current,
+                        socPercent = soc,
+                        sohPercent = soh,
+                        remainingCapacityAh = remAh,
+                        fullCapacityAh = fullAh,
+                        designCapacityAh = fullAh ?: base.designCapacityAh,
+                        cycles = cycles,
+                        temperaturesC = if (temps.isNotEmpty()) temps else base.temperaturesC,
+                        temperatureLabels = if (temps.isNotEmpty()) tempLabels else base.temperatureLabels
+                    )
                 )
             }
-            pos += 2
-            idx++
         }
 
-        return base.copy(
-            timestampMs = System.currentTimeMillis(),
-            protocolUsed = BmsProtocolType.HUMSIENK_BMC,
-            packVoltage = voltage,
-            current = current,
-            socPercent = soc,
-            sohPercent = soh,
-            remainingCapacityAh = remAh,
-            fullCapacityAh = fullAh,
-            designCapacityAh = fullAh ?: base.designCapacityAh,
-            cycles = cycles,
-            temperaturesC = if (temps.isNotEmpty()) temps else base.temperaturesC,
-            temperatureLabels = if (temps.isNotEmpty()) tempLabels else base.temperatureLabels
-        )
+        return best?.telemetry ?: base
     }
 
     /**
      * Parses 0x22 individual cell voltages frame (sequential 16-bit mV entries).
+     * Prefers Little-Endian on ties and cross-checks against packVoltage when available.
      */
     fun parseCellVoltagesPayload(payload: ByteArray, base: BmsTelemetry = BmsTelemetry()): BmsTelemetry {
         val count = payload.size / 2
         if (count !in 1..32) return base
 
-        val beCells = (0 until count).map { readUInt16BE(payload, it * 2) / 1000.0 }
         val leCells = (0 until count).map { readUInt16LE(payload, it * 2) / 1000.0 }
+        val beCells = (0 until count).map { readUInt16BE(payload, it * 2) / 1000.0 }
 
-        val beValid = beCells.count { it in 1.5..4.5 }
-        val leValid = leCells.count { it in 1.5..4.5 }
-        val chosen = if (leValid > beValid) leCells else beCells
-        val filtered = chosen.filter { it in 1.5..4.5 }
+        val leValid = leCells.filter { it in 1.5..4.5 }
+        val beValid = beCells.filter { it in 1.5..4.5 }
+
+        val packV = base.packVoltage
+        val leScore = leValid.size * 10 + 1 + if (packV != null && leValid.isNotEmpty() && abs(leValid.sum() - packV) / packV <= 0.10) 40 else 0
+        val beScore = beValid.size * 10 + if (packV != null && beValid.isNotEmpty() && abs(beValid.sum() - packV) / packV <= 0.10) 40 else 0
+
+        val filtered = if (leScore >= beScore) leValid else beValid
         if (filtered.isEmpty()) return base
 
         return base.copy(

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -24,7 +27,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
@@ -60,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -386,6 +392,7 @@ fun BatteryDetailScreen(
                 // Protocol Override & Raw BLE Packet Inspector
                 item(key = "protocol_diagnostics") {
                     ProtocolInspectorCard(
+                        battery = battery,
                         preferredProtocol = BmsProtocolType.fromStored(battery.preferredProtocol),
                         session = session,
                         expanded = showDiagnostics,
@@ -1026,6 +1033,7 @@ private fun CapturedHistoryCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProtocolInspectorCard(
+    battery: SavedBatteryEntity,
     preferredProtocol: BmsProtocolType,
     session: BatterySessionState?,
     expanded: Boolean,
@@ -1034,7 +1042,16 @@ private fun ProtocolInspectorCard(
     onClearLogs: () -> Unit
 ) {
     val colors = LocalTelemetryColors.current
+    val context = LocalContext.current
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+    var copiedReport by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copiedReport) {
+        if (copiedReport) {
+            kotlinx.coroutines.delay(2200L)
+            copiedReport = false
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1124,9 +1141,31 @@ private fun ProtocolInspectorCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (!session?.packetLogs.isNullOrEmpty()) {
-                        TextButton(onClick = onClearLogs) {
-                            Text("Clear")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val report = buildDiagnosticReport(battery, preferredProtocol, session, timeFmt)
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("SageBMS Diagnostics", report))
+                                copiedReport = true
+                            },
+                            modifier = Modifier.testTag("copy_diagnostics_button")
+                        ) {
+                            Icon(
+                                imageVector = if (copiedReport) Icons.Filled.Check else Icons.Filled.ContentCopy,
+                                contentDescription = "Copy diagnostic report",
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (copiedReport) "Copied" else "Copy Report")
+                        }
+                        if (!session?.packetLogs.isNullOrEmpty()) {
+                            TextButton(onClick = onClearLogs) {
+                                Text("Clear")
+                            }
                         }
                     }
                 }
@@ -1176,3 +1215,56 @@ private fun ProtocolInspectorCard(
         }
     }
 }
+
+private fun buildDiagnosticReport(
+    battery: SavedBatteryEntity,
+    preferredProtocol: BmsProtocolType,
+    session: BatterySessionState?,
+    timeFmt: SimpleDateFormat
+): String = buildString {
+    appendLine("=== SageBMS Diagnostic Report (Read-Only) ===")
+    appendLine("Battery: ${battery.customName} (BLE: ${battery.bleDeviceName})")
+    appendLine("MAC: ${battery.macAddress}")
+    appendLine("Preferred Protocol: ${preferredProtocol.displayName}")
+    appendLine("Active Protocol: ${session?.activeProtocol?.displayName ?: "None"}")
+    session?.tdtHeadByte?.let { appendLine("TDT Head: 0x%02X".format(it.toInt() and 0xFF)) }
+    appendLine("State: ${session?.connectionState ?: ConnectionState.DISCONNECTED} | MTU: ${session?.mtu ?: 23} | Polls: ${session?.pollCount ?: 0}")
+    session?.errorMessage?.let { appendLine("Error: $it") }
+    appendLine()
+    appendLine("--- Discovered GATT Services ---")
+    val services = session?.discoveredServices.orEmpty()
+    if (services.isEmpty()) {
+        appendLine("(none)")
+    } else {
+        services.forEach { appendLine(it) }
+    }
+    session?.telemetry?.let { t ->
+        appendLine()
+        appendLine("--- Decoded Telemetry ---")
+        appendLine("Pack V: ${t.packVoltage?.let { "%.3f V".format(Locale.US, it) } ?: "--"} | Current: ${t.current?.let { "%+.2f A".format(Locale.US, it) } ?: "--"} | Power: ${t.powerWatts?.let { "%.1f W".format(Locale.US, it) } ?: "--"}")
+        appendLine("SoC: ${t.socPercent?.let { "%.1f%%".format(Locale.US, it) } ?: "--"} | SoH: ${t.sohPercent?.let { "%.1f%%".format(Locale.US, it) } ?: "--"} | Cycles: ${t.cycles ?: "--"}")
+        appendLine("Rem/Full/Design Ah: ${t.remainingCapacityAh ?: "--"} / ${t.fullCapacityAh ?: "--"} / ${t.designCapacityAh ?: "--"}")
+        if (t.cellVoltages.isNotEmpty()) {
+            appendLine("Cells (${t.cellVoltages.size}S): ${t.cellVoltages.joinToString(", ") { "%.3fV".format(Locale.US, it) }}")
+        }
+        if (t.temperaturesC.isNotEmpty()) {
+            appendLine("Temps: ${t.temperaturesC.joinToString(", ") { "%.1fC".format(Locale.US, it) }}")
+        }
+        appendLine("MOSFETs: CHG=${t.chargeMosfetOn} DSG=${t.dischargeMosfetOn} | Bal=${t.balancingCells} | Raw=${t.rawStatusHex ?: "--"}")
+    }
+    appendLine()
+    appendLine("--- Raw BLE Packet Log ---")
+    val logs = session?.packetLogs.orEmpty()
+    if (logs.isEmpty()) {
+        appendLine("(empty)")
+    } else {
+        logs.forEach { entry ->
+            append(timeFmt.format(Date(entry.timestampMs)))
+            append(" [${entry.direction.name}] ")
+            if (entry.note.isNotEmpty()) append("${entry.note} ")
+            if (entry.hex.isNotEmpty()) append(entry.hex)
+            appendLine()
+        }
+    }
+}
+
