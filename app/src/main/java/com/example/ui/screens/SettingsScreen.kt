@@ -241,19 +241,20 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Supported BMS BLE Protocols",
+                            text = "Strictly Read-Only BMS Protocols",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Aligned with patman15/BMS_BLE-HA (aiobmsble):",
+                            text = "Aligned with patman15/BMS_BLE-HA (aiobmsble). Every outgoing BLE query is verified by ReadOnlyCommandGuard — SageBMS never modifies BMS settings, parameters, or MOSFET states:",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "• TDT / HumsiENK (HS*, HS30A3): GATT 0xFFF0 (FFF1/FFF2) & 0x0001 (0002/0003), heads 0x7E/0x1E, frames 0x8C/0x8D/0x92/0x93\n" +
-                                "• JBD / Xiaoxiang: GATT 0xFF00 (FF01/FF02), frames 0x03/0x04/0x05\n" +
-                                "• Daly Smart BMS: GATT 0xFFF0 (FFF1/FFF2), frames 0x90–0x98",
+                            text = "• JBD / Xiaoxiang: GATT 0xFF00 (FF01/FF02), read frames 0x03/0x04/0x05\n" +
+                                "• HumsiENK BMC (HS*): GATT 0x0001 (0002/0003), 0xAA read frames 0x20/0x21/0x22\n" +
+                                "• TDT / HumsiENK: GATT 0xFFF0 (FFF1/FFF2) & 0x0001, heads 0x7E/0x1E, read frames 0x8C/0x8D/0x92/0x93\n" +
+                                "• Daly Smart BMS: GATT 0xFFF0 (FFF1/FFF2), read frames 0x90–0x98",
                             fontFamily = JetBrainsMonoFontFamily,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface

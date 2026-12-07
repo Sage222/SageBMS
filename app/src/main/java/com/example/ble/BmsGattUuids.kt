@@ -7,7 +7,7 @@ import java.util.UUID
 
 /**
  * BLE GATT UUIDs and device identification rules derived from patman15/BMS_BLE-HA (aiobmsble)
- * for HumsiENK (TDT / HS*), JBD / Xiaoxiang, and Daly LiFePO4 Battery Management Systems.
+ * for HumsiENK (HS*, BMC, TDT), JBD / Xiaoxiang, and Daly LiFePO4 Battery Management Systems.
  */
 object BmsGattUuids {
 
@@ -33,7 +33,7 @@ object BmsGattUuids {
     val CHR_FFE1: UUID = UUID.fromString("0000ffe1-0000-1000-8000-00805f9b34fb")
     val CHR_FFE2: UUID = UUID.fromString("0000ffe2-0000-1000-8000-00805f9b34fb")
 
-    // HumsiENK HS30A3 manufacturer ID from patman15/aiobmsble #65
+    // HumsiENK HS30A3 / HS4D01 manufacturer ID from patman15/aiobmsble #65
     const val HUMSIENK_MANUFACTURER_ID = 0xC213
 
     private val KNOWN_BMS_SERVICES = setOf(SVC_FFF0, SVC_FF00, SVC_0001, SVC_FFE0)
@@ -46,7 +46,7 @@ object BmsGattUuids {
         val serviceUuid: UUID,
         val rxCharacteristic: BluetoothGattCharacteristic,
         val txCharacteristic: BluetoothGattCharacteristic,
-        val suggestedProtocol: BmsProtocolType
+        val probeOrder: List<BmsProtocolType>
     )
 
     fun shortUuid(uuid: UUID): String {
@@ -76,12 +76,13 @@ object BmsGattUuids {
         val likelyBms = hasHumsienkMfg || likelyByName || likelyByService
 
         val hint = when {
-            upper.startsWith("HS") || upper.contains("HUMSIENK") || upper.startsWith("TDT") || upper.startsWith("WC-") || hasHumsienkMfg ->
-                BmsProtocolType.TDT
+            hasFf00 && !has0001 && !hasFff0 -> BmsProtocolType.JBD
+            has0001 && (upper.startsWith("HS") || hasHumsienkMfg) -> BmsProtocolType.HUMSIENK_BMC
+            upper.startsWith("HS") || upper.contains("HUMSIENK") || hasHumsienkMfg -> BmsProtocolType.AUTO
+            upper.startsWith("TDT") || upper.startsWith("WC-") -> BmsProtocolType.TDT
             upper.startsWith("DL-") || upper.contains("DALY") -> BmsProtocolType.DALY
             upper.startsWith("JBD") || upper.contains("XIAOXIANG") -> BmsProtocolType.JBD
-            has0001 || hasFff0 -> BmsProtocolType.TDT
-            hasFf00 -> BmsProtocolType.JBD
+            hasFff0 -> BmsProtocolType.TDT
             hasFfe0 -> BmsProtocolType.AUTO
             else -> BmsProtocolType.AUTO
         }
@@ -89,70 +90,126 @@ object BmsGattUuids {
     }
 
     /**
-     * Resolves the best TX (write) and RX (notify) characteristics from discovered GATT services,
-     * honoring user protocol preference when multiple BMS services coexist (e.g., HS30A3 exposes both 0xFF00 and 0x0001).
+     * Returns ALL compatible notify/write GATT channels on the peripheral in priority order.
+     * Essential for HumsiENK HS* packs (like HS30A3 / HS4D01) that expose BOTH 0xFF00 and 0x0001!
      */
-    fun resolveChannel(gatt: BluetoothGatt, preference: BmsProtocolType): GattChannel? {
-        val candidates = mutableListOf<GattChannel>()
+    fun resolveAllChannels(gatt: BluetoothGatt, preference: BmsProtocolType): List<GattChannel> {
+        val channels = mutableListOf<GattChannel>()
 
-        gatt.getService(SVC_FFF0)?.let { svc ->
-            val rx = svc.getCharacteristic(CHR_FFF1)
-            val tx = svc.getCharacteristic(CHR_FFF2)
-            if (rx != null && tx != null) {
-                val hint = if (preference == BmsProtocolType.DALY) BmsProtocolType.DALY else BmsProtocolType.TDT
-                candidates.add(GattChannel(SVC_FFF0, rx, tx, hint))
-            }
-        }
-
-        gatt.getService(SVC_0001)?.let { svc ->
-            val tx = svc.getCharacteristic(CHR_0002)
-            val rx = svc.getCharacteristic(CHR_0003)
-            if (rx != null && tx != null) {
-                candidates.add(GattChannel(SVC_0001, rx, tx, BmsProtocolType.TDT))
-            }
-        }
-
+        // 1. Service 0xFF00 (JBD / Xiaoxiang — also advertised on HS30A3 / HS4D01)
         gatt.getService(SVC_FF00)?.let { svc ->
             val rx = svc.getCharacteristic(CHR_FF01)
             val tx = svc.getCharacteristic(CHR_FF02)
             if (rx != null && tx != null) {
-                candidates.add(GattChannel(SVC_FF00, rx, tx, BmsProtocolType.JBD))
+                channels.add(
+                    GattChannel(
+                        serviceUuid = SVC_FF00,
+                        rxCharacteristic = rx,
+                        txCharacteristic = tx,
+                        probeOrder = listOf(BmsProtocolType.JBD, BmsProtocolType.HUMSIENK_BMC, BmsProtocolType.TDT)
+                    )
+                )
             }
         }
 
+        // 2. Service 0x0001 (HumsiENK HS* BMC / TDT bridge: TX 0x0002, RX 0x0003)
+        gatt.getService(SVC_0001)?.let { svc ->
+            val tx = svc.getCharacteristic(CHR_0002)
+            val rx = svc.getCharacteristic(CHR_0003)
+            if (rx != null && tx != null) {
+                channels.add(
+                    GattChannel(
+                        serviceUuid = SVC_0001,
+                        rxCharacteristic = rx,
+                        txCharacteristic = tx,
+                        probeOrder = listOf(BmsProtocolType.HUMSIENK_BMC, BmsProtocolType.JBD, BmsProtocolType.TDT)
+                    )
+                )
+            }
+        }
+
+        // 3. Service 0xFFF0 (TDT BMS / Daly: RX 0xFFF1, TX 0xFFF2)
+        gatt.getService(SVC_FFF0)?.let { svc ->
+            val rx = svc.getCharacteristic(CHR_FFF1)
+            val tx = svc.getCharacteristic(CHR_FFF2)
+            if (rx != null && tx != null) {
+                channels.add(
+                    GattChannel(
+                        serviceUuid = SVC_FFF0,
+                        rxCharacteristic = rx,
+                        txCharacteristic = tx,
+                        probeOrder = listOf(
+                            BmsProtocolType.TDT,
+                            BmsProtocolType.DALY,
+                            BmsProtocolType.HUMSIENK_BMC,
+                            BmsProtocolType.JBD
+                        )
+                    )
+                )
+            }
+        }
+
+        // 4. Service 0xFFE0 (Generic UART bridge)
         gatt.getService(SVC_FFE0)?.let { svc ->
             val c1 = svc.getCharacteristic(CHR_FFE1)
             val c2 = svc.getCharacteristic(CHR_FFE2)
             if (c1 != null && c2 != null) {
-                candidates.add(GattChannel(SVC_FFE0, c1, c2, BmsProtocolType.TDT))
+                channels.add(
+                    GattChannel(
+                        serviceUuid = SVC_FFE0,
+                        rxCharacteristic = c1,
+                        txCharacteristic = c2,
+                        probeOrder = listOf(BmsProtocolType.TDT, BmsProtocolType.JBD, BmsProtocolType.HUMSIENK_BMC, BmsProtocolType.DALY)
+                    )
+                )
             } else if (c1 != null && isWritable(c1) && isNotifiable(c1)) {
-                candidates.add(GattChannel(SVC_FFE0, c1, c1, BmsProtocolType.TDT))
+                channels.add(
+                    GattChannel(
+                        serviceUuid = SVC_FFE0,
+                        rxCharacteristic = c1,
+                        txCharacteristic = c1,
+                        probeOrder = listOf(BmsProtocolType.TDT, BmsProtocolType.JBD, BmsProtocolType.HUMSIENK_BMC, BmsProtocolType.DALY)
+                    )
+                )
             }
         }
 
-        if (candidates.isNotEmpty()) {
-            return when (preference) {
-                BmsProtocolType.JBD -> candidates.firstOrNull { it.serviceUuid == SVC_FF00 } ?: candidates.first()
-                BmsProtocolType.DALY -> candidates.firstOrNull { it.serviceUuid == SVC_FFF0 } ?: candidates.first()
-                BmsProtocolType.TDT -> candidates.firstOrNull { it.serviceUuid == SVC_FFF0 || it.serviceUuid == SVC_0001 }
-                    ?: candidates.first()
-                BmsProtocolType.AUTO -> candidates.first()
+        // Generic fallback if none of the standard BMS services matched
+        if (channels.isEmpty()) {
+            for (service in gatt.services) {
+                val short = shortUuid(service.uuid)
+                if (short == "0x1800" || short == "0x1801" || short == "0x180A") continue
+                val chars = service.characteristics
+                val notifyChar = chars.firstOrNull { isNotifiable(it) }
+                val writeChar = chars.firstOrNull { isWritable(it) && it.uuid != notifyChar?.uuid }
+                    ?: chars.firstOrNull { isWritable(it) }
+                if (notifyChar != null && writeChar != null) {
+                    channels.add(
+                        GattChannel(
+                            serviceUuid = service.uuid,
+                            rxCharacteristic = notifyChar,
+                            txCharacteristic = writeChar,
+                            probeOrder = listOf(BmsProtocolType.HUMSIENK_BMC, BmsProtocolType.JBD, BmsProtocolType.TDT, BmsProtocolType.DALY)
+                        )
+                    )
+                }
             }
         }
 
-        // Generic fallback: find any non-standard service with a notify and a write characteristic
-        for (service in gatt.services) {
-            val short = shortUuid(service.uuid)
-            if (short == "0x1800" || short == "0x1801" || short == "0x180A") continue
-            val chars = service.characteristics
-            val notifyChar = chars.firstOrNull { isNotifiable(it) }
-            val writeChar = chars.firstOrNull { isWritable(it) && it.uuid != notifyChar?.uuid }
-                ?: chars.firstOrNull { isWritable(it) }
-            if (notifyChar != null && writeChar != null) {
-                return GattChannel(service.uuid, notifyChar, writeChar, BmsProtocolType.AUTO)
+        // Prioritize the channel matching the user's explicit protocol override if set
+        return when (preference) {
+            BmsProtocolType.JBD -> channels.sortedBy { if (it.serviceUuid == SVC_FF00) 0 else 1 }
+            BmsProtocolType.HUMSIENK_BMC -> channels.sortedBy { if (it.serviceUuid == SVC_0001) 0 else 1 }
+            BmsProtocolType.TDT -> channels.sortedBy {
+                when (it.serviceUuid) {
+                    SVC_FFF0 -> 0
+                    SVC_0001 -> 1
+                    else -> 2
+                }
             }
+            BmsProtocolType.DALY -> channels.sortedBy { if (it.serviceUuid == SVC_FFF0) 0 else 1 }
+            BmsProtocolType.AUTO -> channels
         }
-        return null
     }
 
     fun isNotifiable(c: BluetoothGattCharacteristic): Boolean {

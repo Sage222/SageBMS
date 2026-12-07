@@ -2,7 +2,7 @@
 
 **SageBMS** is a native Android Bluetooth Low Energy (BLE) Battery Management System (BMS) monitoring application engineered for **HumsiENK LiFePO4** batteries and compatible smart lithium packs. Its binary protocol engine is modeled directly on [patman15/BMS_BLE-HA](https://github.com/patman15/BMS_BLE-HA) and [patman15/aiobmsble](https://github.com/patman15/aiobmsble).
 
-SageBMS connects directly to real BLE BMS hardware with **no demo data, no simulated telemetry, no cloud account requirements, and no internet dependency**—making it suitable for off-grid solar systems, RVs, camper vans, boats, and backup battery banks.
+SageBMS connects directly to real BLE BMS hardware in **strictly read-only mode** with **no demo data, no simulated telemetry, no cloud account requirements, and no internet dependency**—making it suitable for off-grid solar systems, RVs, camper vans, boats, and backup battery banks.
 
 ---
 
@@ -20,15 +20,16 @@ SageBMS connects directly to real BLE BMS hardware with **no demo data, no simul
 
 ## Key Capabilities
 
-- **Independent Multi-Battery BLE Connections:** Connect and disconnect from each saved BMS individually—or use **Connect All** / **Disconnect All** to manage an entire 4-battery bank. Multi-battery connects are automatically staggered (650 ms spacing) to prevent Android GATT stack race conditions.
+- **Strictly Read-Only Telemetry (Hardware Safe):** Every outgoing BLE packet passes through `ReadOnlyCommandGuard`, an allowlist that permits only zero-payload telemetry queries. SageBMS cannot toggle MOSFETs, alter protection thresholds, reset cycle counters, or send any BMS configuration/write opcodes.
+- **Independent Multi-Battery BLE Connections:** Connect and disconnect from each saved BMS individually—or use **Connect All** / **Disconnect All** to manage an entire 4-battery bank. Multi-battery connects are automatically staggered (800 ms spacing) with automatic transient GATT retry backoff (`147`/`133`/`8`/`19`/`22`/`62`) and clean post-connect settle delays to avoid Android BLE MTU collisions.
 - **Custom Battery Naming:** Assign, edit, and persist custom names (e.g., `Bank 1 - Front Left`, `House Battery #3`) mapped permanently to each battery's Bluetooth MAC address in Room.
 - **Live Bank Aggregation (Parallel & Series):** Computes real-time combined totals across all currently connected live batteries:
   - **Parallel (`1P / 4P`):** Sums current (A), power (W), remaining capacity (Ah), and design capacity (Ah); averages pack voltage (V) and SoC (%).
   - **Series (`4S`):** Sums pack voltage (V) and total power (W); averages current (A) and SoC (%); tracks minimum remaining capacity (Ah).
 - **Complete Cell-Level & Pack Telemetry:** Captures every sensor and register exposed by the BMS including individual cell voltages (`0.001 V` precision), min/max/average cell voltage, millivolt cell delta (`Δ mV`), per-cell balancing status, all temperature sensors (°C / °F), charge/discharge MOSFET states, heater state, operating mode, cycle count, SoC, SoH, capacity, runtime/charge ETA, and decoded protection & warning bitmasks.
-- **Multi-Protocol Auto-Negotiation + Manual Override:** Automatically probes and caches the working protocol per battery across **TDT / HumsiENK** (including automatic `0x7E` / `0x1E` head probing), **JBD / Xiaoxiang**, and **Daly**, with per-battery manual override in diagnostics.
+- **Multi-Service & Multi-Protocol Auto-Negotiation + Manual Override:** Automatically probes across **all** discovered BMS GATT services (`0xFF00`, `0x0001`, `0xFFF0`, `0xFFE0`) and protocols (**JBD / Xiaoxiang**, **HumsiENK BMC `0xAA`**, **TDT / HumsiENK `0x7E`/`0x1E`**, and **Daly**), with per-battery manual override in diagnostics.
 - **Local Telemetry History & CSV Export:** Automatically records live polled readings into a local SQLite Room database (up to 1,500 samples per battery) with interactive trend sparklines (`Voltage`, `Current`, `SoC`, `Cell Δ`) and one-tap **CSV export** via the Android Share Sheet.
-- **Built-In Raw BLE Packet Inspector:** Inspect negotiated MTU, discovered GATT services/characteristics, and live timestamped `TX` / `RX` hex frames directly inside each battery's detail view.
+- **Built-In Raw BLE Packet Inspector:** Inspect discovered GATT services/characteristics (including R/W/WNR/N/I flags) and live timestamped `TX` / `RX` hex frames directly inside each battery's detail view (auto-expands on connection error).
 
 ---
 
@@ -36,10 +37,11 @@ SageBMS connects directly to real BLE BMS hardware with **no demo data, no simul
 
 SageBMS implements real binary protocol framing and checksum verification derived from `patman15/aiobmsble`:
 
-| Protocol | Typical Hardware / Broadcast Names | GATT Service | RX (Notify) | TX (Write) | Commands Polled | Checksum / Integrity |
+| Protocol | Typical Hardware / Broadcast Names | GATT Service | RX (Notify) | TX (Write) | Read-Only Commands Polled | Checksum / Integrity |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **TDT / HumsiENK** (`tdt_bms`) | HumsiENK (`HS*`, `HS30A3`, `HumsiENK`), TDT, WattCycle (`WC-*`), Manufacturer ID `0xC213` | `0xFFF0` or `0x0001` (or `0xFFE0`) | `0xFFF1` or `0x0003` | `0xFFF2` or `0x0002` | `0x8C` (Analog), `0x8D` (Warning/Status/Balance), `0x92` (Version), `0x93` (Model) | CRC-16/MODBUS (poly `0xA001`, init `0xFFFF`) with firmware-quirk tolerance |
-| **JBD / Xiaoxiang** (`jbd_bms`) | 12V/24V HumsiENK / JBD / Jiabaida / Xiaoxiang (`JBD*`, `xiaoxiang*`) | `0xFF00` | `0xFF01` | `0xFF02` | `0x03` (Basic Info), `0x04` (Cell Voltages), `0x05` (Device Name) | 16-bit two's complement `(0x10000 - sum) & 0xFFFF` |
+| **JBD / Xiaoxiang** (`jbd_bms`) | HumsiENK `HS*` (`HS30A3`, `HS4D01`), JBD / Jiabaida / Xiaoxiang (`JBD*`, `xiaoxiang*`) | `0xFF00` | `0xFF01` | `0xFF02` | `0x03` (Basic Info), `0x04` (Cell Voltages), `0x05` (Device Name) | 16-bit two's complement `(0x10000 - sum) & 0xFFFF` |
+| **HumsiENK BMC (`0xAA`)** | HumsiENK `HS*` dual-service packs (`0x0001` / Manufacturer ID `0xC213`) | `0x0001` | `0x0003` | `0x0002` | `0x20` (MOSFETs/Heater/Status/Balance), `0x21` (Pack Info/Temps), `0x22` (Cell Voltages) | 16-bit additive sum `sum & 0xFFFF` |
+| **TDT / HumsiENK** (`tdt_bms`) | HumsiENK (`HS*`, `HumsiENK`), TDT, WattCycle (`WC-*`), Manufacturer ID `0xC213` | `0xFFF0` or `0x0001` (or `0xFFE0`) | `0xFFF1` or `0x0003` | `0xFFF2` or `0x0002` | `0x8C` (Analog), `0x8D` (Warning/Status/Balance), `0x92` (Version), `0x93` (Model) | CRC-16/MODBUS (poly `0xA001`, init `0xFFFF`) with firmware-quirk tolerance |
 | **Daly Smart BMS** (`daly_bms`) | Daly (`DL-*`, `DALY*`) | `0xFFF0` | `0xFFF1` | `0xFFF2` | `0x90` (SoC/V/I), `0x93` (MOS/Cycles/Ah), `0x94` (Info), `0x95` (Cells), `0x96` (Temps), `0x97` (Balance), `0x98` (Faults) | 8-bit additive checksum `sum & 0xFF` |
 
 ### TDT / HumsiENK Protocol Details (`TdtBmsProtocol.kt`)
@@ -134,14 +136,16 @@ app/src/main/java/com/example/
 ├── model/
 │   └── BmsModels.kt                     # Domain models (BmsTelemetry, BatterySessionState, DiscoveredBleDevice, enums)
 ├── ble/
-│   ├── BmsGattUuids.kt                  # GATT service/char UUIDs, device classifier, channel resolver
+│   ├── BmsGattUuids.kt                  # Multi-service GATT resolver (0xFF00/0x0001/0xFFF0/0xFFE0) & device classifier
 │   ├── BmsBleScanner.kt                 # BluetoothLeScanner wrapper with low-latency scan & RSSI sorting
-│   ├── BmsConnectionManager.kt          # Multi-battery GATT client manager, MTU negotiation, protocol probing & polling
+│   ├── BmsConnectionManager.kt          # Multi-battery GATT client manager, retry backoff, serialized I/O & polling
 │   └── protocol/
+│       ├── ReadOnlyCommandGuard.kt      # Hard allowlist rejecting any non-read-only BLE TX payload
 │       ├── CrcUtils.kt                  # CRC-16/MODBUS, JBD checksum, Daly checksum, endianness helpers
-│       ├── TdtBmsProtocol.kt            # TDT / HumsiENK (0x8C, 0x8D, 0x92, 0x93) assembler & decoder
-│       ├── JbdBmsProtocol.kt            # JBD / Xiaoxiang (0x03, 0x04, 0x05) assembler & decoder
-│       └── DalyBmsProtocol.kt           # Daly (0x90–0x98) assembler & decoder
+│       ├── HumsienkBmcProtocol.kt       # HumsiENK BMC (0xAA: 0x20, 0x21, 0x22) read-only assembler & decoder
+│       ├── TdtBmsProtocol.kt            # TDT / HumsiENK (0x8C, 0x8D, 0x92, 0x93) read-only assembler & decoder
+│       ├── JbdBmsProtocol.kt            # JBD / Xiaoxiang (0x03, 0x04, 0x05) read-only assembler & decoder
+│       └── DalyBmsProtocol.kt           # Daly (0x90–0x98) read-only assembler & decoder
 ├── data/
 │   ├── local/
 │   │   ├── BmsDatabase.kt               # Room entities & DAOs (saved_batteries, telemetry_samples)
@@ -191,8 +195,9 @@ gradle :app:testDebugUnitTest --tests com.example.BmsProtocolTest
   - Make sure the battery is awake (some LiFePO4 BMS units enter Bluetooth sleep when idle with zero load/charge—apply a brief load or charger current to wake BLE).
   - Ensure no other app (such as the vendor app or Home Assistant ESPHome Bluetooth proxy) currently holds an exclusive BLE GATT connection to the battery—most BMS BLE chips only allow **one active GATT client at a time**.
   - Toggle **Show all BLE devices** on the **BLE Scan** tab if the battery broadcasts a non-standard name.
-- **Connected, but no telemetry appears:**
-  - Open the battery's detail screen → expand **Protocol & BLE Diagnostics** → inspect the discovered GATT services and live `TX`/`RX` hex log, and try manually selecting **TDT / HumsiENK**, **JBD / Xiaoxiang**, or **Daly Smart BMS**.
+- **Connected, but no telemetry appears (or GATT status 147/133):**
+  - SageBMS automatically avoids premature `requestMtu(517)` collisions, settles after scan stop & connect, and retries transient GATT link drops (`147`, `133`, `8`, `19`, `22`, `62`) up to 2 times.
+  - If an error still occurs, **Protocol & BLE Diagnostics** automatically expands on the battery's detail screen—check the discovered GATT services and live `TX`/`RX` hex log, ensure Home Assistant / ESPHome Bluetooth proxy isn't holding the battery's single BLE slot, and test **Auto-Detect**, **JBD / Xiaoxiang**, **HumsiENK BMC (0xAA)**, **TDT / HumsiENK**, or **Daly Smart BMS**.
 - **Android simultaneous BLE connection limits:**
   - Most modern Android devices reliably support 4–7 simultaneous BLE GATT links. If an older phone drops one battery when all 4 are connected, increase the **BLE Polling Interval** in Settings to `10s` or connect to batteries selectively.
 

@@ -4,7 +4,8 @@ import kotlin.math.abs
 
 enum class BmsProtocolType(val displayName: String, val shortLabel: String) {
     AUTO("Auto-Detect", "AUTO"),
-    TDT("TDT / HumsiENK", "TDT"),
+    HUMSIENK_BMC("HumsiENK BMC (0xAA)", "BMC"),
+    TDT("TDT / HumsiENK (0x7E)", "TDT"),
     JBD("JBD / Xiaoxiang", "JBD"),
     DALY("Daly Smart BMS", "DALY");
 

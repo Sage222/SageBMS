@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "saved_batteries")
@@ -128,7 +130,7 @@ interface TelemetrySampleDao {
 
 @Database(
     entities = [SavedBatteryEntity::class, TelemetrySampleEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class BmsDatabase : RoomDatabase() {
@@ -139,13 +141,24 @@ abstract class BmsDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: BmsDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Unlock previously saved batteries to AUTO so multi-service probing
+                // (JBD 0xFF00, HumsiENK BMC 0x0001, TDT 0xFFF0, Daly) runs automatically.
+                db.execSQL("UPDATE saved_batteries SET preferredProtocol = 'AUTO', cachedTdtHead = NULL")
+            }
+        }
+
         fun getInstance(context: Context): BmsDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     BmsDatabase::class.java,
                     "cellpulse_bms.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

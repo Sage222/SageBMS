@@ -16,6 +16,7 @@ import com.example.model.BatterySessionState
 import com.example.model.BmsProtocolType
 import com.example.model.ConnectionState
 import com.example.model.DiscoveredBleDevice
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -183,21 +184,26 @@ class BmsViewModel(application: Application) : AndroidViewModel(application) {
         device: DiscoveredBleDevice,
         customName: String? = null
     ) {
+        val wasScanning = uiState.value.isScanning
         bleScanner.stopScan()
         viewModelScope.launch {
             val saved = repository.ensureBatterySaved(
                 macAddress = device.macAddress,
                 bleName = device.name,
                 customName = customName,
-                protocolHint = device.protocolHint
+                protocolHint = BmsProtocolType.AUTO
             )
+            selectedTabFlow.value = HomeTab.BANK
+            selectedBatteryMacFlow.value = saved.macAddress
+            if (wasScanning) {
+                // Give the Android BLE controller time to release scan resources before connectGatt()
+                delay(300L)
+            }
             connectionManager.connect(
                 macAddress = saved.macAddress,
                 preferredProtocol = BmsProtocolType.fromStored(saved.preferredProtocol),
                 cachedTdtHead = saved.cachedTdtHead?.toByte()
             )
-            selectedTabFlow.value = HomeTab.BANK
-            selectedBatteryMacFlow.value = saved.macAddress
         }
     }
 
@@ -207,18 +213,25 @@ class BmsViewModel(application: Application) : AndroidViewModel(application) {
                 macAddress = device.macAddress,
                 bleName = device.name,
                 customName = customName,
-                protocolHint = device.protocolHint
+                protocolHint = BmsProtocolType.AUTO
             )
         }
     }
 
     fun connectBattery(battery: SavedBatteryEntity) {
         refreshBleStatus()
-        connectionManager.connect(
-            macAddress = battery.macAddress,
-            preferredProtocol = BmsProtocolType.fromStored(battery.preferredProtocol),
-            cachedTdtHead = battery.cachedTdtHead?.toByte()
-        )
+        val wasScanning = uiState.value.isScanning
+        bleScanner.stopScan()
+        viewModelScope.launch {
+            if (wasScanning) {
+                delay(250L)
+            }
+            connectionManager.connect(
+                macAddress = battery.macAddress,
+                preferredProtocol = BmsProtocolType.fromStored(battery.preferredProtocol),
+                cachedTdtHead = battery.cachedTdtHead?.toByte()
+            )
+        }
     }
 
     fun disconnectBattery(macAddress: String) {

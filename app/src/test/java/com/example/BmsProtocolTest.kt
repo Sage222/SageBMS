@@ -2,7 +2,9 @@ package com.example
 
 import com.example.ble.protocol.CrcUtils
 import com.example.ble.protocol.DalyBmsProtocol
+import com.example.ble.protocol.HumsienkBmcProtocol
 import com.example.ble.protocol.JbdBmsProtocol
+import com.example.ble.protocol.ReadOnlyCommandGuard
 import com.example.ble.protocol.TdtBmsProtocol
 import com.example.model.BmsTelemetry
 import org.junit.Assert.assertEquals
@@ -197,5 +199,140 @@ class BmsProtocolTest {
         assertEquals(13.3, telemetry.packVoltage!!, 0.05)
         assertEquals(-5.0, telemetry.current!!, 0.05)
         assertEquals(78.5, telemetry.socPercent!!, 0.05)
+    }
+
+    @Test
+    fun humsienkBmcFramesAssembleAcrossMtuChunksAndParseAllFields() {
+        fun wrapBmc(cmd: Byte, payload: ByteArray): ByteArray {
+            val out = ByteArray(3 + payload.size + 2)
+            out[0] = HumsienkBmcProtocol.HEAD
+            out[1] = cmd
+            out[2] = payload.size.toByte()
+            payload.copyInto(out, 3)
+            var sum = (cmd.toInt() and 0xFF) + (payload.size and 0xFF)
+            for (b in payload) sum += (b.toInt() and 0xFF)
+            out[3 + payload.size] = (sum and 0xFF).toByte()
+            out[4 + payload.size] = ((sum shr 8) and 0xFF).toByte()
+            return out
+        }
+
+        // 0x21 Pack Info: 13.34V (0x0536), -12.5A (-125 = 0xFF83), 84% SoC, 99% SoH, 84.0Ah rem, 100.0Ah full, 19 cycles, 2 temps (24.5°C = 2975, 26.0°C = 2990)
+        val packPayload = byteArrayOf(
+            0x05, 0x36,
+            0xFF.toByte(), 0x83.toByte(),
+            84,
+            99,
+            0x03, 0x48, // 840 -> 84.0Ah
+            0x03, 0xE8.toByte(), // 1000 -> 100.0Ah
+            0x00, 0x13, // 19 cycles
+            0x0B, 0x9F.toByte(), // 2975 -> 24.5°C
+            0x0B, 0xAE.toByte()  // 2990 -> 26.0°C
+        )
+        val packFrame = wrapBmc(HumsienkBmcProtocol.CMD_PACK_INFO, packPayload)
+
+        val assembler = HumsienkBmcProtocol.FrameAssembler()
+        val parsedPack = mutableListOf<HumsienkBmcProtocol.ParsedFrame>()
+        parsedPack.addAll(assembler.append(packFrame.copyOfRange(0, 10)))
+        parsedPack.addAll(assembler.append(packFrame.copyOfRange(10, packFrame.size)))
+        assertEquals(1, parsedPack.size)
+        assertTrue(parsedPack[0].checksumValid)
+
+        var telemetry = HumsienkBmcProtocol.parsePackInfoPayload(parsedPack[0].payload)
+        assertEquals(13.34, telemetry.packVoltage!!, 0.01)
+        assertEquals(-12.5, telemetry.current!!, 0.05)
+        assertEquals(84.0, telemetry.socPercent!!, 0.1)
+        assertEquals(99.0, telemetry.sohPercent!!, 0.1)
+        assertEquals(84.0, telemetry.remainingCapacityAh!!, 0.1)
+        assertEquals(100.0, telemetry.fullCapacityAh!!, 0.1)
+        assertEquals(19, telemetry.cycles)
+        assertEquals(2, telemetry.temperaturesC.size)
+        assertEquals(24.5, telemetry.temperaturesC[0], 0.1)
+
+        // 0x22 Cell Voltages: 3334, 3336, 3332, 3338 mV
+        val cellPayload = byteArrayOf(0x0D, 0x06, 0x0D, 0x08, 0x0D, 0x04, 0x0D, 0x0A)
+        val cellFrame = wrapBmc(HumsienkBmcProtocol.CMD_CELL_VOLTAGES, cellPayload)
+        val parsedCells = assembler.append(cellFrame)
+        assertEquals(1, parsedCells.size)
+        assertTrue(parsedCells[0].checksumValid)
+        telemetry = HumsienkBmcProtocol.parseCellVoltagesPayload(parsedCells[0].payload, telemetry)
+        assertEquals(4, telemetry.cellCount)
+        assertEquals(6, telemetry.cellDeltaMv)
+
+        // 0x20 Status: MOS=0x0003 (CHG+DSG ON), heater=0x01, err=0x0000000000, bal=0x000009 (cells 1 & 4)
+        val statusPayload = byteArrayOf(
+            0x03, 0x00,
+            0x01,
+            0x00, 0x00, 0x00, 0x00, 0x00,
+            0x09, 0x00, 0x00
+        )
+        val statusFrame = wrapBmc(HumsienkBmcProtocol.CMD_STATUS, statusPayload)
+        val parsedStatus = assembler.append(statusFrame)
+        assertEquals(1, parsedStatus.size)
+        assertTrue(parsedStatus[0].checksumValid)
+        telemetry = HumsienkBmcProtocol.parseStatusPayload(parsedStatus[0].payload, telemetry)
+        assertEquals(true, telemetry.chargeMosfetOn)
+        assertEquals(true, telemetry.dischargeMosfetOn)
+        assertEquals(true, telemetry.heaterOn)
+        assertEquals(setOf(1, 4), telemetry.balancingCells)
+        assertFalse(telemetry.hasFault)
+    }
+
+    @Test
+    fun readOnlyCommandGuardAllowsTelemetryQueriesAndBlocksAllWrites() {
+        // Allowed TDT read-only queries
+        for (head in TdtBmsProtocol.CMD_HEADS) {
+            assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(TdtBmsProtocol.buildCommand(head, TdtBmsProtocol.CMD_ANALOG)))
+            assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(TdtBmsProtocol.buildCommand(head, TdtBmsProtocol.CMD_WARNING)))
+            assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(TdtBmsProtocol.buildCommand(head, TdtBmsProtocol.CMD_VERSION)))
+            assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(TdtBmsProtocol.buildCommand(head, TdtBmsProtocol.CMD_MODEL)))
+        }
+
+        // Allowed JBD read-only queries
+        assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(JbdBmsProtocol.REQ_BASIC_INFO))
+        assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(JbdBmsProtocol.REQ_CELL_VOLTAGES))
+        assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(JbdBmsProtocol.REQ_DEVICE_NAME))
+
+        // Allowed Daly read-only queries
+        for (cmd in listOf(
+            DalyBmsProtocol.CMD_SOC,
+            DalyBmsProtocol.CMD_MOS_STATUS,
+            DalyBmsProtocol.CMD_STATUS_INFO,
+            DalyBmsProtocol.CMD_CELL_VOLTAGES,
+            DalyBmsProtocol.CMD_TEMPERATURES,
+            DalyBmsProtocol.CMD_CELL_BALANCE,
+            DalyBmsProtocol.CMD_FAILURE_CODES
+        )) {
+            assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(DalyBmsProtocol.buildCommand(cmd)))
+        }
+
+        // Allowed HumsiENK BMC read-only queries
+        assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(HumsienkBmcProtocol.REQ_STATUS))
+        assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(HumsienkBmcProtocol.REQ_PACK_INFO))
+        assertTrue(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(HumsienkBmcProtocol.REQ_CELL_VOLTAGES))
+
+        // BLOCKED: JBD MOSFET toggle / write command (0x5A)
+        val jbdMosfetWrite = byteArrayOf(0xDD.toByte(), 0x5A, 0xE1.toByte(), 0x02, 0x00, 0x03, 0xFF.toByte(), 0x1A, 0x77)
+        assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(jbdMosfetWrite))
+
+        // BLOCKED: JBD factory mode enter
+        val jbdFactoryMode = byteArrayOf(0xDD.toByte(), 0x5A, 0x00, 0x02, 0x56, 0x78, 0xFF.toByte(), 0x30, 0x77)
+        assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(jbdFactoryMode))
+
+        // BLOCKED: Daly discharge MOSFET toggle (0xD9) & charge MOSFET toggle (0xDA)
+        val dalyMosfetWrite = byteArrayOf(0xA5.toByte(), 0x40, 0xD9.toByte(), 0x08, 0x01, 0, 0, 0, 0, 0, 0, 0, 0xC7.toByte())
+        assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(dalyMosfetWrite))
+
+        // BLOCKED: TDT write/control frame with payload
+        val tdtWithPayload = TdtBmsProtocol.buildCommand(TdtBmsProtocol.HEAD_PRIMARY, TdtBmsProtocol.CMD_ANALOG, byteArrayOf(0x01))
+        assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(tdtWithPayload))
+
+        // BLOCKED: TDT unknown opcode
+        val tdtUnknownOp = TdtBmsProtocol.buildCommand(TdtBmsProtocol.HEAD_PRIMARY, 0x99.toByte())
+        assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(tdtUnknownOp))
+
+        // BLOCKED: HumsiENK BMC non-read opcode & non-zero payload length
+        assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(byteArrayOf(0xAA.toByte(), 0x30, 0x00, 0x30, 0x00)))
+        assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(byteArrayOf(0xAA.toByte(), 0x21, 0x01, 0x01, 0x23, 0x00)))
+        assertFalse(ReadOnlyCommandGuard.isAllowedReadOnlyQuery(ByteArray(0)))
     }
 }
