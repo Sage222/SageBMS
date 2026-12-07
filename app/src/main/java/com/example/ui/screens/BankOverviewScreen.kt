@@ -322,7 +322,7 @@ fun BleReadinessBanner(
             }
             Text(
                 text = if (!hasPermissions) {
-                    "Grant Nearby Devices (BLE Scan & Connect) permission so CellPulse can discover and communicate directly with your LiFePO4 batteries."
+                    "Grant Nearby Devices (BLE Scan & Connect) permission so SageBMS can discover and communicate directly with your LiFePO4 batteries."
                 } else {
                     "Turn on Bluetooth to scan for HumsiENK batteries and stream live BMS telemetry."
                 },

@@ -108,7 +108,7 @@ class BmsRepository(
         val samples = telemetrySampleDao.getAllForBattery(macAddress)
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         val sb = StringBuilder()
-        sb.appendLine("# CellPulse BMS Export - $batteryName ($macAddress)")
+        sb.appendLine("# SageBMS Export - $batteryName ($macAddress)")
         sb.appendLine("timestamp,voltage_v,current_a,power_w,soc_pct,soh_pct,remaining_ah,min_cell_mv,max_cell_mv,delta_mv,avg_temp_c,problem_code,cell_voltages_v")
         for (s in samples) {
             sb.append(df.format(Date(s.timestampMs))).append(',')

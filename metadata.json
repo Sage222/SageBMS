@@ -1,5 +1,5 @@
 {
-  "name": "CellPulse BMS",
+  "name": "SageBMS",
   "description": "Real-time Bluetooth Low Energy (BLE) monitor for HumsiENK LiFePO4 Battery Management Systems with multi-battery connect/disconnect, full cell telemetry, protection flags, and custom battery naming.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

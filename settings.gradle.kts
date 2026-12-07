@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "CellPulse BMS"
+rootProject.name = "SageBMS"
 
 include(":app")

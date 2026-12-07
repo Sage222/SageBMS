@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">CellPulse BMS</string>
+    <string name="app_name">SageBMS</string>
     <string name="tab_bank">Batteries</string>
     <string name="tab_scanner">BLE Scan</string>
     <string name="tab_settings">Settings</string>
