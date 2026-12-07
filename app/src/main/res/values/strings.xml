@@ -1,0 +1,33 @@
+<resources>
+    <string name="app_name">CellPulse BMS</string>
+    <string name="tab_bank">Batteries</string>
+    <string name="tab_scanner">BLE Scan</string>
+    <string name="tab_settings">Settings</string>
+    <string name="action_scan_start">Scan for BMS</string>
+    <string name="action_scan_stop">Stop Scan</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_connect_all">Connect All</string>
+    <string name="action_disconnect_all">Disconnect All</string>
+    <string name="action_poll_now">Refresh</string>
+    <string name="action_rename">Rename</string>
+    <string name="action_remove">Remove</string>
+    <string name="action_export_csv">Export CSV</string>
+    <string name="action_grant_permissions">Grant Bluetooth Permissions</string>
+    <string name="action_enable_bluetooth">Enable Bluetooth</string>
+    <string name="empty_bank_title">No Batteries Added</string>
+    <string name="empty_bank_subtitle">Scan for nearby HumsiENK (HS...) or compatible BLE LiFePO4 batteries, connect to each BMS, and assign custom names.</string>
+    <string name="empty_scan_title">Ready to Scan</string>
+    <string name="empty_scan_subtitle">Keep your HumsiENK LiFePO4 batteries awake and within Bluetooth range, then start scanning.</string>
+    <string name="status_connected">Connected</string>
+    <string name="status_connecting">Connecting</string>
+    <string name="status_discovering">Discovering</string>
+    <string name="status_disconnected">Disconnected</string>
+    <string name="status_error">Error</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_rename_battery">Rename battery</string>
+    <string name="cd_poll_battery">Poll BMS now</string>
+    <string name="cd_export_csv">Export captured readings as CSV</string>
+    <string name="cd_bluetooth_icon">Bluetooth status</string>
+    <string name="cd_battery_icon">Battery status</string>
+</resources>
